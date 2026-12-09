@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lector CBR / CBZ</title>
+<style>
+  :root { --bg:#14151a; --panel:#1d1f27; --fg:#e8e9ee; --mut:#8b8fa0; --acc:#ff7a45; }
+  * { box-sizing: border-box; }
+  html, body { height:100%; margin:0; background:var(--bg); color:var(--fg);
+    font:14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  button, select { background:var(--panel); color:var(--fg); border:1px solid #333646;
+    border-radius:6px; padding:6px 10px; font:inherit; cursor:pointer; }
+  button:hover, select:hover { border-color:var(--acc); }
+  button.on { background:var(--acc); border-color:var(--acc); color:#111; }
+  #bar { position:fixed; top:0; left:0; right:0; z-index:5; display:flex; gap:8px; align-items:center;
+    flex-wrap:wrap; padding:8px 12px; background:rgba(20,21,26,.94); backdrop-filter:blur(6px);
+    border-bottom:1px solid #2a2c38; transition:transform .2s; }
+  body.hide-bar #bar { transform:translateY(-100%); }
+  #title { flex:1; min-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--mut); }
+  #counter { min-width:70px; text-align:center; font-variant-numeric:tabular-nums; }
+  #stage { position:fixed; inset:0; overflow:auto; display:flex; align-items:flex-start; justify-content:center; }
+  #pages { display:flex; gap:0; margin:auto; }
+  #pages img { display:block; user-select:none; -webkit-user-drag:none; }
+  body:not(.hide-bar) #stage { padding-top:52px; }
+  body:not(.hide-bar).fit-h #pages img { max-height:calc(100vh - 52px); }
+  .fit-h #pages img { max-height:100vh; max-width:100%; object-fit:contain; }
+  .fit-w #stage { align-items:flex-start; }
+  .fit-w #pages img { width:100%; height:auto; max-width:none; }
+  .fit-w #pages { width:100%; margin:0; }
+  .fit-w.double #pages img { width:50%; }
+  .fit-o #pages img { max-width:none; }
+  #drop { position:fixed; inset:0; display:flex; flex-direction:column; gap:14px; align-items:center;
+    justify-content:center; text-align:center; padding:24px; }
+  #drop .box { border:2px dashed #3a3d50; border-radius:16px; padding:48px 56px; max-width:560px; }
+  #drop h1 { margin:0 0 6px; font-size:26px; }
+  #drop p { color:var(--mut); margin:6px 0 18px; }
+  body.dragover #drop .box { border-color:var(--acc); background:#1a1c24; }
+  #drop .big { background:var(--acc); color:#111; border:0; font-weight:600; padding:10px 22px; font-size:15px; }
+  #loading { position:fixed; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column;
+    gap:12px; background:rgba(20,21,26,.9); z-index:9; }
+  #loading.on { display:flex; }
+  .bar { width:260px; height:6px; background:#2a2c38; border-radius:3px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; background:var(--acc); transition:width .1s; }
+  #thumbs { position:fixed; top:0; bottom:0; left:0; width:170px; background:var(--panel); z-index:4; overflow:auto;
+    padding:56px 8px 8px; transform:translateX(-100%); transition:transform .2s; border-right:1px solid #2a2c38; }
+  body.show-thumbs #thumbs { transform:none; }
+  #thumbs img { width:100%; display:block; margin-bottom:8px; border:2px solid transparent; border-radius:4px; cursor:pointer;
+    background:#000; min-height:60px; }
+  #thumbs img.cur { border-color:var(--acc); }
+  #err { color:#ff6b6b; max-width:560px; }
+  .hint { position:fixed; bottom:10px; left:50%; transform:translateX(-50%); color:var(--mut); font-size:12px;
+    pointer-events:none; opacity:.7; }
+  @media (max-width:600px){ #thumbs{width:120px} }
+</style>
+</head>
+<body class="fit-h">
+
+<div id="bar" style="display:none">
+  <button id="open" title="Abrir archivo (O)">📂 Abrir</button>
+  <button id="tgThumbs" title="Miniaturas (T)">▦</button>
+  <span id="title"></span>
+  <button id="prev" title="Anterior (←)">◀</button>
+  <span id="counter">0 / 0</span>
+  <button id="next" title="Siguiente (→)">▶</button>
+  <select id="fit" title="Ajuste (F)">
+    <option value="h">Ajustar alto</option>
+    <option value="w">Ajustar ancho</option>
+    <option value="o">Tamaño original</option>
+  </select>
+  <button id="dbl" title="Doble página (D)">▯▯</button>
+  <button id="rtl" title="Derecha a izquierda / manga (R)">⇄ Manga</button>
+  <button id="fs" title="Pantalla completa (Enter)">⛶</button>
+</div>
+
+<div id="thumbs"></div>
+<div id="stage"><div id="pages"></div></div>
+
+<div id="drop">
+  <div class="box">
+    <h1>📚 Lector CBR / CBZ</h1>
+    <p>Arrastra aquí un cómic <b>.cbr</b>, <b>.cbz</b> (también .rar / .zip / .7z) o elige un archivo.<br>
+    Todo se abre en tu navegador, el archivo no se sube a ningún sitio.</p>
+    <button class="big" id="pick">Elegir archivo</button>
+    <p id="err"></p>
+  </div>
+</div>
+
+<div id="loading"><div id="loadmsg">Abriendo…</div><div class="bar"><i id="loadbar"></i></div></div>
+<div class="hint" id="hint" style="display:none">← → navegar · espacio avanzar · D doble página · R manga · F ajuste · T miniaturas</div>
+<input type="file" id="file" accept=".cbr,.cbz,.rar,.zip,.7z,.cb7" hidden>
+
+<script type="module">
+import { Archive } from './lib/libarchive.js';
+Archive.init({ workerUrl: new URL('./lib/worker-bundle.js', import.meta.url).href });
+
+const $ = id => document.getElementById(id);
+const IMG_RE = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
+const MIME = { jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', gif:'image/gif',
+               webp:'image/webp', avif:'image/avif', bmp:'image/bmp' };
+
+const st = { pages:[], urls:[], idx:0, double:false, rtl:false, key:'', name:'' };
+const prefs = JSON.parse(localStorage.getItem('cbr-prefs') || '{}');
+st.double = !!prefs.double; st.rtl = !!prefs.rtl;
+let fit = prefs.fit || 'h';
+
+const naturalSort = (a, b) => a.path.localeCompare(b.path, undefined, { numeric:true, sensitivity:'base' });
+const savePrefs = () => localStorage.setItem('cbr-prefs', JSON.stringify({ double:st.double, rtl:st.rtl, fit }));
+
+function setLoading(on, msg, pct) {
+  $('loading').classList.toggle('on', on);
+  if (msg) $('loadmsg').textContent = msg;
+  if (pct != null) $('loadbar').style.width = pct + '%';
+}
+
+async function openFile(file) {
+  $('err').textContent = '';
+  setLoading(true, 'Leyendo ' + file.name + '…', 5);
+  try {
+    const archive = await Archive.open(file);
+    const list = await archive.getFilesArray();           // [{file, path}]
+    const entries = list.filter(e => IMG_RE.test(e.file.name) && !/(^|\/)(__MACOSX|\.)/.test(e.path + e.file.name))
+                        .map(e => ({ path: e.path + e.file.name, file: e.file }))
+                        .sort(naturalSort);
+    if (!entries.length) throw new Error('No se han encontrado imágenes dentro del archivo.');
+
+    const pages = [];
+    for (let i = 0; i < entries.length; i++) {
+      setLoading(true, `Extrayendo página ${i + 1} / ${entries.length}`, 10 + 90 * i / entries.length);
+      const f = await entries[i].file.extract();
+      const ext = entries[i].file.name.split('.').pop().toLowerCase();
+      pages.push(new Blob([f], { type: MIME[ext] || 'image/jpeg' }));
+      if (i === 0) {                       // enseñar la portada enseguida
+        loadBook(file, [pages[0]], true);
+      }
+    }
+    await archive.close?.();
+    loadBook(file, pages, false);
+  } catch (e) {
+    console.error(e);
+    $('err').textContent = 'No se pudo abrir: ' + (e.message || e);
+    $('drop').style.display = 'flex'; $('bar').style.display = 'none';
+  } finally { setLoading(false); }
+}
+
+function loadBook(file, pages, partial) {
+  st.urls.forEach(u => URL.revokeObjectURL(u));
+  st.pages = pages; st.urls = pages.map(b => URL.createObjectURL(b));
+  st.name = file.name; st.key = 'cbr-pos:' + file.name + ':' + file.size;
+  if (!partial) {
+    const saved = +localStorage.getItem(st.key);
+    st.idx = saved >= 0 && saved < pages.length ? saved : 0;
+  } else st.idx = 0;
+  $('title').textContent = file.name;
+  $('drop').style.display = 'none'; $('bar').style.display = 'flex'; $('hint').style.display = '';
+  setTimeout(() => $('hint').style.display = 'none', 5000);
+  buildThumbs(); render();
+}
+
+function buildThumbs() {
+  const t = $('thumbs'); t.innerHTML = '';
+  st.urls.forEach((u, i) => {
+    const im = new Image(); im.loading = 'lazy'; im.src = u; im.onclick = () => go(i, true);
+    t.appendChild(im);
+  });
+}
+
+// ¿Esta página es apaisada (doble página ya unida)? Si lo es se enseña sola.
+const wide = new Set();
+function imgFor(i) {
+  const im = new Image(); im.src = st.urls[i]; im.draggable = false;
+  return im;
+}
+function spreadAt(i) {
+  if (!st.double) return [i];
+  if (i === 0 || wide.has(i)) return [i];            // portada sola
+  const j = i + 1;
+  if (j >= st.pages.length || wide.has(j)) return [i];
+  return [i, j];
+}
+
+function render() {
+  const n = st.pages.length; if (!n) return;
+  st.idx = Math.max(0, Math.min(n - 1, st.idx));
+  const pages = $('pages'); pages.innerHTML = '';
+  let sp = spreadAt(st.idx);
+  if (st.double && sp.length === 1 && !wide.has(st.idx) && st.idx > 0) sp = spreadAt(st.idx);
+  const order = st.rtl ? sp.slice().reverse() : sp;
+  order.forEach(i => {
+    const im = imgFor(i);
+    im.onload = () => {
+      if (im.naturalWidth > im.naturalHeight * 1.05 && !wide.has(i)) { wide.add(i); if (st.double) render(); }
+    };
+    pages.appendChild(im);
+  });
+  document.body.classList.toggle('double', sp.length === 2);
+  $('counter').textContent = sp.length === 2 ? `${sp[0]+1}-${sp[1]+1} / ${n}` : `${sp[0]+1} / ${n}`;
+  document.querySelectorAll('#thumbs img').forEach((t, k) => t.classList.toggle('cur', sp.includes(k)));
+  const cur = document.querySelector('#thumbs img.cur'); cur?.scrollIntoView({ block:'nearest' });
+  $('stage').scrollTop = 0; $('stage').scrollLeft = 0;
+  localStorage.setItem(st.key, st.idx);
+  // precarga
+  const nxt = Math.max(...sp) + 1; if (nxt < n) { new Image().src = st.urls[nxt]; }
+  $('dbl').classList.toggle('on', st.double); $('rtl').classList.toggle('on', st.rtl);
+  document.body.className = document.body.className.replace(/fit-\w/, '') + ' fit-' + fit;
+  $('fit').value = fit;
+}
+
+function go(i, abs) { st.idx = abs ? i : st.idx + i; render(); }
+function next() {
+  const sp = spreadAt(st.idx); const step = sp.length;
+  const stage = $('stage');
+  // si la página es más alta que la pantalla, primero baja
+  if (stage.scrollTop + stage.clientHeight < stage.scrollHeight - 4 && fit !== 'h') {
+    stage.scrollBy({ top: stage.clientHeight * .9, behavior:'smooth' }); return;
+  }
+  if (st.idx + step < st.pages.length) go(st.idx + step, true);
+}
+function prev() {
+  if (st.idx === 0) return;
+  let j = st.idx - 1;
+  if (st.double && j > 0 && !wide.has(j) && !wide.has(j - 1)) j = j - 1;
+  go(j, true);
+}
+// "siguiente" en modo manga = visualmente a la izquierda
+const fwd = () => next(), back = () => prev();
+
+$('prev').onclick = () => st.rtl ? fwd() : back();
+$('next').onclick = () => st.rtl ? back() : fwd();
+$('open').onclick = $('pick').onclick = () => $('file').click();
+$('file').onchange = e => e.target.files[0] && openFile(e.target.files[0]);
+$('dbl').onclick = () => { st.double = !st.double; savePrefs(); render(); };
+$('rtl').onclick = () => { st.rtl = !st.rtl; savePrefs(); render(); };
+$('fit').onchange = e => { fit = e.target.value; savePrefs(); render(); };
+$('tgThumbs').onclick = () => document.body.classList.toggle('show-thumbs');
+$('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+
+$('stage').addEventListener('click', e => {
+  if (!st.pages.length) return;
+  const x = e.clientX / innerWidth;
+  if (x < .3) (st.rtl ? fwd : back)();
+  else if (x > .7) (st.rtl ? back : fwd)();
+  else document.body.classList.toggle('hide-bar');
+});
+
+addEventListener('keydown', e => {
+  if (!st.pages.length || e.target.tagName === 'SELECT') return;
+  const k = e.key;
+  if (k === 'ArrowRight') (st.rtl ? back : fwd)();
+  else if (k === 'ArrowLeft') (st.rtl ? fwd : back)();
+  else if (k === ' ' || k === 'PageDown') { e.preventDefault(); e.shiftKey ? back() : fwd(); }
+  else if (k === 'PageUp' || k === 'Backspace') back();
+  else if (k === 'Home') go(0, true);
+  else if (k === 'End') go(st.pages.length - 1, true);
+  else if (k === 'd' || k === 'D') $('dbl').click();
+  else if (k === 'r' || k === 'R') $('rtl').click();
+  else if (k === 't' || k === 'T') $('tgThumbs').click();
+  else if (k === 'o' || k === 'O') $('open').click();
+  else if (k === 'f' || k === 'F') { fit = fit === 'h' ? 'w' : fit === 'w' ? 'o' : 'h'; savePrefs(); render(); }
+  else if (k === 'Enter') $('fs').click();
+  else if (k === 'h' || k === 'H') document.body.classList.toggle('hide-bar');
+});
+
+// Arrastrar y soltar
+['dragenter','dragover'].forEach(ev => addEventListener(ev, e => { e.preventDefault(); document.body.classList.add('dragover'); }));
+['dragleave','drop'].forEach(ev => addEventListener(ev, e => { e.preventDefault(); document.body.classList.remove('dragover'); }));
+addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) openFile(f); });
+
+// Gestos táctiles: deslizar para cambiar de página
+let tx = null;
+$('stage').addEventListener('touchstart', e => { tx = e.touches[0].clientX; }, { passive:true });
+$('stage').addEventListener('touchend', e => {
+  if (tx == null) return; const dx = e.changedTouches[0].clientX - tx; tx = null;
+  if (Math.abs(dx) > 70) ((dx < 0) !== st.rtl ? fwd : back)();
+});
+
+window.__cbr = { openFile, st };   // útil para pruebas
+</script>
+</body>
+</html>
