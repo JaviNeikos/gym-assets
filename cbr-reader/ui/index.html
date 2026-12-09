@@ -99,6 +99,7 @@ const IMG_RE = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
 const MIME = { jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', gif:'image/gif',
                webp:'image/webp', avif:'image/avif', bmp:'image/bmp' };
 
+const wide = new Set();
 const st = { pages:[], urls:[], idx:0, double:false, rtl:false, key:'', name:'' };
 const prefs = JSON.parse(localStorage.getItem('cbr-prefs') || '{}');
 st.double = !!prefs.double; st.rtl = !!prefs.rtl;
@@ -145,13 +146,17 @@ async function openFile(file) {
 
 function loadBook(file, pages, partial) {
   st.urls.forEach(u => URL.revokeObjectURL(u));
-  st.pages = pages; st.urls = pages.map(b => URL.createObjectURL(b));
-  st.name = file.name; st.key = 'cbr-pos:' + file.name + ':' + file.size;
+  showBook(file.name, 'cbr-pos:' + file.name + ':' + file.size, pages, pages.map(b => URL.createObjectURL(b)), partial);
+}
+
+function showBook(name, key, pages, urls, partial) {
+  st.pages = pages; st.urls = urls; wide.clear();
+  st.name = name; st.key = key;
   if (!partial) {
     const saved = +localStorage.getItem(st.key);
     st.idx = saved >= 0 && saved < pages.length ? saved : 0;
   } else st.idx = 0;
-  $('title').textContent = file.name;
+  $('title').textContent = name;
   $('drop').style.display = 'none'; $('bar').style.display = 'flex'; $('hint').style.display = '';
   setTimeout(() => $('hint').style.display = 'none', 5000);
   buildThumbs(); render();
@@ -166,7 +171,6 @@ function buildThumbs() {
 }
 
 // ¿Esta página es apaisada (doble página ya unida)? Si lo es se enseña sola.
-const wide = new Set();
 function imgFor(i) {
   const im = new Image(); im.src = st.urls[i]; im.draggable = false;
   return im;
@@ -261,7 +265,39 @@ addEventListener('keydown', e => {
   else if (k === 'h' || k === 'H') document.body.classList.toggle('hide-bar');
 });
 
-// Arrastrar y soltar
+// ---- Modo nativo (Tauri: Rust descomprime, la interfaz solo muestra) ----
+const T = window.__TAURI__;
+async function openNative(path) {
+  $('err').textContent = '';
+  setLoading(true, 'Abriendo…', 5);
+  const un = await T.event.listen('open-progress', e => {
+    const { done, total } = e.payload;
+    setLoading(true, `Extrayendo página ${done}${total ? ' / ' + total : ''}`, total ? 10 + 90 * done / total : null);
+  });
+  try {
+    const r = await (path ? T.core.invoke('open_path', { path }) : T.core.invoke('open_comic'));
+    if (!r) return;                                    // selector cancelado
+    const urls = Array.from({ length: r.count }, (_, i) => T.core.convertFileSrc(`${r.id}/${i}`, 'comic'));
+    showBook(r.name, 'cbr-pos:' + r.key, urls, urls, false);
+  } catch (e) {
+    console.error(e);
+    $('err').textContent = 'No se pudo abrir: ' + (e.message || e);
+    if (!st.pages.length) { $('drop').style.display = 'flex'; $('bar').style.display = 'none'; }
+  } finally { un(); setLoading(false); }
+}
+if (T) {
+  $('open').onclick = $('pick').onclick = () => openNative();
+  T.event.listen('tauri://drag-enter', () => document.body.classList.add('dragover'));
+  T.event.listen('tauri://drag-leave', () => document.body.classList.remove('dragover'));
+  T.event.listen('tauri://drag-drop', e => {
+    document.body.classList.remove('dragover');
+    const p = e.payload.paths && e.payload.paths[0]; if (p) openNative(p);
+  });
+  $('drop').querySelector('p').innerHTML = 'Elige un cómic <b>.cbr</b> o <b>.cbz</b>' +
+    (/Android|iPhone|iPad/i.test(navigator.userAgent) ? '.' : ' o arrástralo aquí.');
+}
+
+// Arrastrar y soltar (navegador)
 ['dragenter','dragover'].forEach(ev => addEventListener(ev, e => { e.preventDefault(); document.body.classList.add('dragover'); }));
 ['dragleave','drop'].forEach(ev => addEventListener(ev, e => { e.preventDefault(); document.body.classList.remove('dragover'); }));
 addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) openFile(f); });
